@@ -79,6 +79,8 @@ def connect(path=None):
         attempts INTEGER NOT NULL DEFAULT 0, next_retry INTEGER NOT NULL DEFAULT 0,
         updated_at INTEGER NOT NULL, PRIMARY KEY(chat,message));
     """)
+    from tegridy_coa_customs import setup as setup_customs
+    setup_customs(db)
     return db
 
 
@@ -109,9 +111,12 @@ def lobster_hgh_report_id(url):
     return match[1] if match and match[1] in LOBSTER_HGH_REPORT_IDS else None
 
 
-def search(db, query, gb, limit=5):
+def search(db, query, gb, limit=5, *, scope=None):
     if not normalized(gb):
         return {"status": "needs_gb", "results": []}
+    from tegridy_coa_customs import custom_intent, search as search_customs
+    if scope == "custom" or custom_intent(query):
+        return search_customs(db, query, gb, limit)
     query = re.sub(r"\b(?:superh|h[.\s]*g[.\s]*h)\b", "HGH", query, flags=re.I)
     curated_hgh = normalized(gb) == "lobster" and bool(re.search(r"\bhgh(?:\b|(?=\d))", query, re.I))
     seen_hgh_reports = set()
@@ -123,6 +128,10 @@ def search(db, query, gb, limit=5):
        LEFT JOIN labels l ON l.chat=m.chat AND l.message=m.id
        WHERE s.enabled=1 AND m.deleted=0 ORDER BY m.date DESC,m.id DESC""").fetchall()
     rows = [filtered_post(row) for row in rows]
+    main_registered = {r["message"] for r in db.execute("SELECT message,kind FROM report_links WHERE enabled=1") if not custom_intent(r["kind"])}
+    custom_only = {r["message"] for r in db.execute("SELECT message,role FROM custom_coa_posts WHERE chat=?", (-1004350769620,))
+                   if r["role"] == "custom_pdf" or (r["role"] == "header" and r["message"] not in main_registered)}
+    rows = [r for r in rows if not (r["chat"] == -1004350769620 and r["id"] in custom_only)]
     imports = {}
     seen_files, seen_reports, duplicate_sources = set(), set(), set()
     from tegridy_coa_identity import report_identity
@@ -145,7 +154,7 @@ def search(db, query, gb, limit=5):
         imports.setdefault((item["chat"], item["message"]), []).append(item)
     reports = {}
     for item in db.execute("SELECT * FROM report_links WHERE enabled=1 ORDER BY id"):
-        if not excluded_url(item["url"]):
+        if not excluded_url(item["url"]) and not custom_intent(item["kind"]):
             reports.setdefault((item["chat"], item["message"]), []).append(item)
     modes = {(s["chat"], s["topic"]): source_mode(db, s["chat"], s["topic"]) for s in db.execute("SELECT chat,topic FROM sources WHERE enabled=1")}
     rows = [r for r in rows if (r["chat"], r["id"]) not in duplicate_sources
@@ -160,6 +169,8 @@ def search(db, query, gb, limit=5):
     results = []
     total_matches = 0
     for report in db.execute("SELECT * FROM admin_report_links WHERE enabled=1 ORDER BY id"):
+        if custom_intent(report["kind"]):
+            continue
         if excluded_url(report["url"]):
             continue
         report_id = lobster_hgh_report_id(report["url"]) if curated_hgh else None

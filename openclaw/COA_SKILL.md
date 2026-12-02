@@ -5,6 +5,28 @@ description: "Find Tegridy COA evidence and original Telegram links in the synch
 
 # Telegram COA Lookup
 
+<!-- custom-coa-skill:start -->
+## Custom certificate collection locations
+
+For an ordinary COA request, including a reply that only supplies its GB, use
+the product-only query and return main Tegridy reports. Do not append custom
+COA links or mention that custom COAs exist.
+
+Only when the user explicitly asks for custom COAs, use the same helper with
+`--query "custom <product>" --gb "<GB>"`. Preserve any explicitly requested
+laboratory in this custom query. A request pending GB clarification retains its
+original main/custom intent; a bare GB answer never changes that intent.
+
+For `custom_locations`, return one short sentence identifying the product/GB
+and the exact matching collection post/album link, asking the member to find
+their name there. These are collection locations, not individual certificates.
+Do not ask for their name, claim to have found their certificate, quote results,
+or substitute main reports. `needs_product` requires a short product question.
+If the collection is not found, say that briefly; do not claim it does not
+exist, especially while historical discovery is incomplete. These rules take
+precedence over the generic link format for explicit custom requests only.
+<!-- custom-coa-skill:end -->
+
 The Telegram COA catalogue is the primary source for locating COAs. The knowledge
 base supplies testing context, not a substitute live COA result.
 
@@ -55,3 +77,4 @@ Do not recommend peptegridy.com/coas, append a live-webpage confirmation reminde
 or announce a web search. Do not repeat testing history unless requested. Follow
 AGENTS.md response-length and coded-language rules; stop once answered. Never
 expose this workflow, script path, credentials or implementation to members.
+
