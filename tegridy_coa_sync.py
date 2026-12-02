@@ -185,13 +185,17 @@ async def sync_recent_links(db, client, source):
     """Only inspect the newest 200 posts; never traverse older history or media."""
     kwargs = {} if source["topic"] == 1 else {"reply_to": source["topic"]}
     highest = source["recent_cursor"]
+    recent = []
     async for message in client.iter_messages(source["chat"], limit=200, **kwargs):
         ensure_active(db, source)
         if not in_topic(message, source["topic"]):
             continue
         highest = max(highest, message.id)
+        recent.append(message)
         if has_lab_link(message_links(message)):
             await save_message(db, client, source, message, source["generation"], True, metadata_only=True)
+    from tegridy_coa_auto import scan
+    await scan(db, client, source, recent)
     ensure_active(db, source)
     now = int(time.time())
     with db:
@@ -221,7 +225,9 @@ async def sync_source(db, client, source, batch):
     highwater = source["recent_cursor"]
     recent_started = time.monotonic()
     recent_budget_hit = False
+    auto_recent = []
     async for message in client.iter_messages(chat, **recent_options, **kwargs):
+        auto_recent.append(message)
         await save_message(db, client, source, message, source["generation"], protected)
         highwater = max(highwater, message.id)
         if source["recent_cursor"]:
@@ -232,6 +238,8 @@ async def sync_source(db, client, source, batch):
             break
     with db:
         db.execute("UPDATE sources SET recent_cursor=? WHERE chat=? AND topic=?", (highwater, chat, topic))
+    from tegridy_coa_auto import scan
+    await scan(db, client, source, auto_recent)
     now = int(time.time())
     if recent_budget_hit:
         with db:
@@ -338,3 +346,4 @@ if __name__ == "__main__":
     if not 1 <= args.batch <= 500:
         parser.error("batch must be between 1 and 500")
     asyncio.run(run(args.batch))
+

@@ -206,6 +206,8 @@ def install(client, authorized):
                         gb, product, chat, mid = metadata
                         import_id = add_import(db, chat, mid, gb, product, text, status, digest, filename,
                                                mime or "image/jpeg", event.sender_id, message.id)
+                        canonical = db.execute("SELECT chat,message FROM media_imports WHERE id=?", (import_id,)).fetchone()
+                        chat, mid = canonical["chat"], canonical["message"]
                         original = source_post(db, chat, mid)
                         original_link = telegram_link(chat, original["topic"], mid)
                     finally:
@@ -221,4 +223,5 @@ def install(client, authorized):
             await event.respond("The original could not be indexed. Please retry later or check the file.")
         finally:
             pending -= 1
+
 

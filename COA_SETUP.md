@@ -1,5 +1,43 @@
 # Telegram COA catalogue
 
+## Automatic main PDF intake (COAs topic 7031)
+
+The owner-enabled reader is limited to chat `-1004350769620`, topic `7031`.
+The source must already be enabled and unpaused. It runs alongside recent-links
+scanning, using the existing account's normal Telegram read/download access.
+It never forwards files, changes group protection, enables other topics or sends
+documents to an external OCR service. Other sources retain their media controls.
+
+Discovery starts with the newest 200 posts and the twelve owner-confirmed
+YuanTai reports at messages `104770` through `104781`. A separate durable cursor
+then catches new posts in order, including bursts exceeding 200 posts. Only
+three eligible PDFs are read per cycle. Pending jobs survive restarts. Temporary
+download failures retry up to three times with backoff. Existing backup locks,
+FloodWait handling, source pauses and backup receipts are preserved.
+
+Identifiable main Tegridy reports qualify; named custom certificates are skipped
+before download. BTLabs report ID, explicit GB, product/presentation and PPI,
+STR or ETOX test type must be identifiable. Same-album captions or admin labels
+may identify GB; manufacturer alone never implies GB. Unknown lab formats,
+unlabelled blends, conflicting evidence and partial/unreadable PDFs need review.
+The twelve owner-confirmed posts use report-ID checked mappings, preserving
+second-opinion context. Later admin GB labels override these mappings. Explicit
+second-opinion/second-batch notes are retained; overall pass/fail is not inferred.
+
+Manual and automatic intake share SHA-256/report-ID deduplication within the GB.
+Manual images can match by their readable BTLabs report ID. Imported PDFs in a
+mixed-product album stay separate in search. Removed imports are not restored.
+No records are deleted: duplicate jobs refer to the canonical import, and legacy
+duplicate imports collapse in search. Different report suffixes and GBs remain
+separate. A matching later manual upload retains the existing import ID and
+canonical source-post link.
+
+Private `/coa_auto` shows progress and review reasons. `/coa_auto off` pauses
+automatic PDF intake; `/coa_auto on` resumes it without changing source pauses.
+`/coa_label message_id | GB | product` requeues pending classification review.
+Manual `/coa_import` remains available for exceptions. Other laboratory layouts
+are not silently classified as BTLabs.
+
 The preserved pre-COA baseline is `backup/pre-coa-2026-11-15` at
 `3dd6d9d7572e93ea1a89ca6642fde0e3ec3389e8`. The user downloaded a
 data/config/session backup before implementation.
@@ -15,7 +53,7 @@ Turning a source OFF in Choose source topics additionally excludes it from looku
 
 Recent lab links examines only the newest 200 posts per cycle and stores only
 posts with recognized lab-host URLs (Chromate, Janoshik or Verified by Vanguard).
-It never downloads images or PDFs, and does not follow the historical cursor.
+Outside the owner-enabled automatic PDF topic, it never downloads images or PDFs. It does not follow the historical cursor.
 Older records are retained; ordinary old updates are excluded from lookup in
 this mode. Lab links and supplied originals remain eligible. This bounded window
 can miss posts older than the newest 200; it is not a complete-history claim.
@@ -49,7 +87,7 @@ missing text layer. The Dockerfile provides Poppler and Tesseract. No file is se
 provider and temporary files are removed. Images over 15 MiB, protected media,
 unreadable images and unsupported documents remain marked with their limitation.
 PDF processing is capped at six pages and 75 seconds after metadata reading;
-partial PDFs are explicitly marked. Encrypted PDFs are not processed. An update
+partial PDFs are explicitly marked. Viewable copy-restricted PDFs use OCR; PDFs requiring an opening password are not processed. An update
 to the extractor rechecks existing catalogue records without touching backup
 receipts. When group protection is later removed by an authorized admin, the
 next sync restarts the COA scan to retry historical protected files.
@@ -153,4 +191,5 @@ to restore pre-COA code. The independent `coas.sqlite3` is harmless to the old
 code. Do not overwrite or delete the forwarding database or Telegram sessions.
 Restore the downloaded baseline archive only if an actual data restore is
 needed, with the service stopped and credentials kept private.
+
 
