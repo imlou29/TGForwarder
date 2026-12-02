@@ -194,6 +194,8 @@ async def sync_recent_links(db, client, source):
         recent.append(message)
         if has_lab_link(message_links(message)):
             await save_message(db, client, source, message, source["generation"], True, metadata_only=True)
+    from tegridy_coa_customs import scan as scan_customs
+    await scan_customs(db, client, source, recent)
     from tegridy_coa_auto import scan
     await scan(db, client, source, recent)
     ensure_active(db, source)
@@ -238,6 +240,8 @@ async def sync_source(db, client, source, batch):
             break
     with db:
         db.execute("UPDATE sources SET recent_cursor=? WHERE chat=? AND topic=?", (highwater, chat, topic))
+    from tegridy_coa_customs import scan as scan_customs
+    await scan_customs(db, client, source, auto_recent)
     from tegridy_coa_auto import scan
     await scan(db, client, source, auto_recent)
     now = int(time.time())

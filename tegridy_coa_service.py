@@ -49,7 +49,7 @@ def handler(token):
             try:
                 db = connect()
                 try:
-                    result = search(db, query.get("q", [""])[0], query.get("gb", [""])[0])
+                    result = search(db, query.get("q", [""])[0], query.get("gb", [""])[0], scope=query.get("scope", [None])[0])
                 finally:
                     db.close()
                 self.send_json(200, result)
@@ -223,6 +223,19 @@ def install_controls(client, authorized):
                         db.execute("INSERT OR REPLACE INTO state VALUES ('coa:auto_pdf:enabled',?)",
                                    ("1" if option == "on" else "0",))
                 await event.respond(summary(db)[:3900], parse_mode=None)
+            finally:
+                db.close()
+        elif command.split("@")[0].lower() == "/coa_custom":
+            from tegridy_coa_customs import summary, search as custom_search
+            db = connect()
+            try:
+                if "|" in value:
+                    gb, product = [part.strip() for part in value.split("|", 1)]
+                    result = custom_search(db, product, gb)
+                    text = "\n".join(r["product"] + " · " + r["gb"] + "\n" + r["telegram_url"] for r in result["results"])
+                    await event.respond(text or "No matching collection location found. Historical discovery may still be in progress.", parse_mode=None)
+                else:
+                    await event.respond(summary(db) + "\nSearch: /coa_custom GB | product", parse_mode=None)
             finally:
                 db.close()
         elif command.split("@")[0].lower() == "/coas":

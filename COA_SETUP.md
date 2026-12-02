@@ -1,5 +1,28 @@
 # Telegram COA catalogue
 
+## Custom COA collection directory
+
+Customs use a separate location-only directory. No custom PDF/image is downloaded,
+OCRed or indexed by person/business name. Metadata/captions/album membership and
+main-report family/product context may identify a GB/product collection location.
+Missing or conflicting GB/product data stays unresolved. Standard COA queries
+never include directory entries or advertise their existence; a custom query
+must explicitly contain `custom` (for example `custom RT10`) or set `scope=custom`.
+The response `custom_locations` contains only original Telegram post/album links.
+`needs_product` requires a product clarification; individual name lookup is not
+available. An explicitly requested laboratory filters directory locations too.
+
+The enabled, unpaused COAs topic is scanned in ordered metadata-only batches of
+200, with a separate durable cursor that first searches the existing history,
+then follows new posts without skipping bursts. It reuses the account/session
+lock and shared FloodWait backoff. This does not resume another source, start
+forwarding, or download personalized certificates. Captions already in the DB
+are seeded on the first pass. Repeated scans group the same collection location
+without duplicating it. `/coa_custom` privately reports historical progress and
+unresolved metadata; `/coa_custom Lobster | RT10` returns matching locations.
+Main report imports and their deduplication remain independent.
+
+
 ## Automatic main PDF intake (COAs topic 7031)
 
 The owner-enabled reader is limited to chat `-1004350769620`, topic `7031`.
