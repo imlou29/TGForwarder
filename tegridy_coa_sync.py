@@ -68,11 +68,11 @@ def extract_pdf(path):
     try:
         info = subprocess.run(["pdfinfo", str(path)], capture_output=True, timeout=15,
                               check=True, env={**os.environ, "LC_ALL": "C"}).stdout.decode("utf-8", errors="replace")
-        # Owner-password protection may coexist with permitted, password-free
-        # reading/copying. Do not reject those PDFs merely for encryption.
+        # pdfinfo succeeded without a password: the document can be opened.
+        # For copy-restricted documents, read the rendered pages with OCR
+        # rather than asking pdftotext to extract their text layer.
         encrypted = re.search(r"^Encrypted:\s+yes[^\n]*", info, re.M | re.I)
-        if encrypted and not re.search(r"\bcopy:\s*yes\b", encrypted[0], re.I):
-            return "", "pdf_restricted"
+        render_only = bool(encrypted and not re.search(r"\bcopy:\s*yes\b", encrypted[0], re.I))
         match = re.search(r"^Pages:\s+(\d+)", info, re.M)
         if not match:
             return "", "pdf_failed"
@@ -92,8 +92,15 @@ def extract_pdf(path):
                 partial = True
                 break
             try:
-                native = subprocess.run(["pdftotext", "-f", str(page), "-l", str(page), "-layout", str(path), "-"],
-                                        capture_output=True, timeout=min(15, max(1, deadline-time.monotonic())), check=True).stdout.decode("utf-8", errors="replace").strip()
+                native = ""
+                if not render_only:
+                    try:
+                        native = subprocess.run(["pdftotext", "-f", str(page), "-l", str(page), "-layout", str(path), "-"],
+                                                capture_output=True, timeout=min(15, max(1, deadline-time.monotonic())), check=True).stdout.decode("utf-8", errors="replace").strip()
+                    except (subprocess.SubprocessError, OSError):
+                        # A missing/broken text layer must not prevent OCR
+                        # of a page that the renderer can still display.
+                        pass
                 if native:
                     chunks.append(f"PDF page {page} text:\n" + native)
                 # A short text layer can be just a footer on a scanned report.

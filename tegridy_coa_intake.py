@@ -189,7 +189,7 @@ def install(client, authorized):
                         status = "ocr_text" if text.strip() else "ocr_empty"
                     if not text.strip() or status not in ("pdf_text", "pdf_ocr_text", "pdf_partial", "ocr_text"):
                         reasons = {
-                            "pdf_restricted": "PDF requires a password or does not permit text extraction.",
+                            "pdf_restricted": "PDF requires a password to open; no password was supplied.",
                             "pdf_tools_unavailable": "PDF reading tools are unavailable on the server.",
                             "pdf_failed": "The PDF could not be opened by the reader.",
                             "pdf_empty": "No text could be extracted from the PDF, including OCR.",
