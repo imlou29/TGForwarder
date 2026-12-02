@@ -1,10 +1,13 @@
 """Real Poppler/Tesseract checks with generated, non-user PDF fixtures."""
 import importlib.util
 import os
+import subprocess
 import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 # Reuse the platform-independent test loader for the indexer's Telegram adapter.
 from test_coa_sync import sync
@@ -60,14 +63,21 @@ class PDFTests(unittest.TestCase):
         self.assertIn("page 6", text)
         self.assertNotIn("page 7", text)
 
-    def test_copy_restricted_pdf_is_not_processed(self):
+    def test_copy_restricted_pdf_is_read_by_ocr_without_open_password(self):
         from reportlab.pdfgen.canvas import Canvas
         from reportlab.lib.pdfencrypt import StandardEncryption
         canvas = Canvas(str(self.path), encrypt=StandardEncryption("", ownerPassword="fixture-only", canCopy=0))
-        canvas.drawString(40, 780, "Restricted offline fixture")
+        for page in range(2):
+            canvas.setFont("Helvetica", 22)
+            canvas.drawString(40, 780, "Tegridy ARA-290 20mg laboratory fixture")
+            canvas.drawString(40, 740, "Second opinion report, page " + str(page + 1))
+            canvas.showPage()
         canvas.save()
         text, status = sync.extract_pdf(self.path)
-        self.assertEqual((text, status), ("", "pdf_restricted"))
+        self.assertEqual(status, "pdf_ocr_text")
+        self.assertIn("Tegridy", text)
+        self.assertIn("20mg", text)
+        self.assertIn("PDF page 2 OCR (unverified)", text)
 
     def test_encrypted_pdf_with_permitted_copy_and_no_open_password_is_read(self):
         from reportlab.pdfgen.canvas import Canvas
@@ -90,6 +100,73 @@ class PDFTests(unittest.TestCase):
         canvas.drawString(40, 780, "Password protected offline fixture")
         canvas.save()
         self.assertEqual(sync.extract_pdf(self.path), ("", "pdf_restricted"))
+
+
+
+class PDFFallbackTests(unittest.TestCase):
+    """Exercise failure paths even when the host lacks PDF/OCR binaries."""
+
+    def extract(self, *, info=b"Pages: 1\nEncrypted: no\n", native=b"",
+                native_error=None, render_error=None, ocr="Tegridy ARA-290 20mg fixture"):
+        calls = []
+
+        def run(command, **kwargs):
+            calls.append(command[0])
+            if command[0] == "pdfinfo":
+                return SimpleNamespace(stdout=info)
+            if command[0] == "pdftotext":
+                if native_error:
+                    raise native_error
+                return SimpleNamespace(stdout=native)
+            if command[0] == "pdftoppm":
+                if render_error:
+                    raise render_error
+                return SimpleNamespace(stdout=b"")
+            raise AssertionError(command)
+
+        with patch.object(sync.shutil, "which", return_value="available"), \
+             patch.object(sync.subprocess, "run", side_effect=run), \
+             patch.object(sync, "ocr_file", return_value=ocr):
+            result = sync.extract_pdf("fixture.pdf")
+        return result, calls
+
+    def test_copy_denied_skips_text_extractor_and_renders(self):
+        result, calls = self.extract(info=b"Pages: 1\nEncrypted: yes (copy:no)\n")
+        self.assertEqual(result[1], "pdf_ocr_text")
+        self.assertIn("20mg", result[0])
+        self.assertEqual(calls, ["pdfinfo", "pdftoppm"])
+
+    def test_copy_permission_unknown_uses_rendering(self):
+        result, calls = self.extract(info=b"Pages: 1\nEncrypted: yes\n")
+        self.assertEqual(result[1], "pdf_ocr_text")
+        self.assertNotIn("pdftotext", calls)
+
+    def test_failed_text_extraction_falls_back_to_ocr(self):
+        for error in (subprocess.CalledProcessError(1, "pdftotext"),
+                      subprocess.TimeoutExpired("pdftotext", 15)):
+            with self.subTest(error=type(error).__name__):
+                result, calls = self.extract(native_error=error)
+                self.assertEqual(result[1], "pdf_ocr_text")
+                self.assertEqual(calls, ["pdfinfo", "pdftotext", "pdftoppm"])
+
+    def test_renderer_failure_does_not_claim_success(self):
+        result, _ = self.extract(render_error=subprocess.CalledProcessError(1, "pdftoppm"))
+        self.assertEqual(result, ("", "pdf_empty"))
+
+    def test_failed_render_preserves_short_native_text_as_partial(self):
+        result, _ = self.extract(native=b"Readable footer",
+                                 render_error=subprocess.CalledProcessError(1, "pdftoppm"))
+        self.assertEqual(result[1], "pdf_partial")
+        self.assertIn("Readable footer", result[0])
+
+    def test_open_password_stops_before_any_rendering(self):
+        with patch.object(sync.shutil, "which", return_value="available"), \
+             patch.object(sync.subprocess, "run",
+                          side_effect=subprocess.CalledProcessError(1, "pdfinfo", stderr=b"Incorrect password")) as run, \
+             patch.object(sync, "ocr_file") as ocr:
+            self.assertEqual(sync.extract_pdf("fixture.pdf"), ("", "pdf_restricted"))
+            self.assertEqual(run.call_count, 1)
+            ocr.assert_not_called()
 
 
 if __name__ == "__main__":
