@@ -89,10 +89,12 @@ def panel():
         total = db.execute("SELECT count(*) FROM messages WHERE deleted=0").fetchone()[0]
         lines = ["COA catalogue", f"Indexed messages: {total}",
                  "Reads selected source topics; does not forward posts."]
-        supplied = db.execute("SELECT count(*) FROM media_imports WHERE enabled=1").fetchone()[0]
+        supplied = db.execute("SELECT count(*) FROM media_imports WHERE enabled=1 AND origin='admin'").fetchone()[0]
         lines.append(f"Privately supplied originals: {supplied} · /coa_import for instructions")
         registered = db.execute("SELECT count(*) FROM report_links WHERE enabled=1").fetchone()[0]
         lines.append(f"Registered lab links: {registered} · /coa_links for batch registration")
+        from tegridy_coa_auto import summary
+        lines.append("\n" + summary(db).split("\nUse /coa_auto")[0][:1200])
         controls = []
         for s in sources:
             state = "history loading" if s["cutoff"] or not s["completed_at"] else "history loaded"
@@ -211,7 +213,19 @@ def install_controls(client, authorized):
         if not event.is_private or event.sender_id not in authorized:
             return
         command, _, value = (event.raw_text or "").partition(" ")
-        if command.split("@")[0].lower() == "/coas":
+        if command.split("@")[0].lower() == "/coa_auto":
+            from tegridy_coa_auto import summary
+            db = connect()
+            try:
+                option = value.strip().lower()
+                if option in ("on", "off"):
+                    with db:
+                        db.execute("INSERT OR REPLACE INTO state VALUES ('coa:auto_pdf:enabled',?)",
+                                   ("1" if option == "on" else "0",))
+                await event.respond(summary(db)[:3900], parse_mode=None)
+            finally:
+                db.close()
+        elif command.split("@")[0].lower() == "/coas":
             text, buttons = panel()
             await event.respond(text[:3900], buttons=buttons, parse_mode=None)
         elif command.split("@")[0].lower() == "/coa_label":
@@ -219,6 +233,9 @@ def install_controls(client, authorized):
             try:
                 message, gb, product = [s.strip() for s in value.split("|", 2)]
                 label(db, SRC, int(message), gb, product, event.sender_id)
+                with db:
+                    db.execute("UPDATE auto_pdf_jobs SET status='pending',attempts=0,next_retry=0 WHERE chat=? AND message=? AND status='review'",
+                               (SRC, int(message)))
                 await event.respond("COA label saved.")
             except ValueError:
                 await event.respond("Use /coa_label message_id | GB | product. The message must already be indexed.")
@@ -250,4 +267,5 @@ def start(client, jobs, authorized):
         log.info("COA API disabled until a private token of at least 32 characters is configured")
     task = asyncio.create_task(sync_loop(jobs))
     return task, server
+
 

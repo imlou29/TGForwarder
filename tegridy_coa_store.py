@@ -68,6 +68,17 @@ def connect(path=None):
         updated_at INTEGER NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
         UNIQUE(chat,message,url));
     """)
+    columns = {r[1] for r in db.execute("PRAGMA table_info(media_imports)")}
+    if "origin" not in columns:
+        db.execute("ALTER TABLE media_imports ADD COLUMN origin TEXT NOT NULL DEFAULT 'admin'")
+    db.executescript("""
+      CREATE TABLE IF NOT EXISTS auto_pdf_jobs (
+        chat INTEGER NOT NULL, message INTEGER NOT NULL, topic INTEGER NOT NULL,
+        fingerprint TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+        reason TEXT NOT NULL DEFAULT '', import_id INTEGER,
+        attempts INTEGER NOT NULL DEFAULT 0, next_retry INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL, PRIMARY KEY(chat,message));
+    """)
     return db
 
 
@@ -113,8 +124,23 @@ def search(db, query, gb, limit=5):
        WHERE s.enabled=1 AND m.deleted=0 ORDER BY m.date DESC,m.id DESC""").fetchall()
     rows = [filtered_post(row) for row in rows]
     imports = {}
-    for item in db.execute("SELECT * FROM media_imports WHERE enabled=1 ORDER BY id"):
+    seen_files, seen_reports, duplicate_sources = set(), set(), set()
+    from tegridy_coa_identity import report_identity
+    for item in db.execute("SELECT * FROM media_imports WHERE enabled=1 ORDER BY (origin=\'admin\') DESC,id"):
         item = dict(item)
+        # Do not let hidden/deleted sources suppress a visible duplicate.
+        if not source_post(db, item["chat"], item["message"]):
+            continue
+        scope = "YuanTai" if gb_matches(item["gb"], "YuanTai") else normalized(item["gb"])
+        file_key = (item["chat"], scope, item["sha256"])
+        report = report_identity(item["text"], item["filename"])
+        report_key = (item["chat"], scope, report)
+        if file_key in seen_files or (report and report_key in seen_reports):
+            duplicate_sources.add((item["chat"], item["message"]))
+            continue
+        seen_files.add(file_key)
+        if report:
+            seen_reports.add(report_key)
         item["text"] = scrub_text(item["text"])
         imports.setdefault((item["chat"], item["message"]), []).append(item)
     reports = {}
@@ -122,10 +148,14 @@ def search(db, query, gb, limit=5):
         if not excluded_url(item["url"]):
             reports.setdefault((item["chat"], item["message"]), []).append(item)
     modes = {(s["chat"], s["topic"]): source_mode(db, s["chat"], s["topic"]) for s in db.execute("SELECT chat,topic FROM sources WHERE enabled=1")}
+    rows = [r for r in rows if (r["chat"], r["id"]) not in duplicate_sources
+            or (r["chat"], r["id"]) in imports or (r["chat"], r["id"]) in reports]
     rows = [r for r in rows if modes[(r["chat"], r["topic"])] != "recent_links" or has_lab_link(r["links"]) or (r["chat"], r["id"]) in imports or (r["chat"], r["id"]) in reports]
     albums = {}
     for r in rows:
-        key = (r["chat"], r["topic"], r["album"]) if r["album"] else (r["chat"], r["topic"], "message:" + str(r["id"]))
+        # Each imported PDF is a separate report, even in a mixed-product album.
+        separate = (r["chat"], r["id"]) in imports
+        key = (r["chat"], r["topic"], r["album"]) if r["album"] and not separate else (r["chat"], r["topic"], "message:" + str(r["id"]))
         albums.setdefault(key, []).append(r)
     results = []
     total_matches = 0
@@ -180,11 +210,16 @@ def search(db, query, gb, limit=5):
         if registered and not remaining_links and not supplied and not any(r["ocr"] for r in group):
             continue
         evidence = "\n".join(r["caption"] + "\n" + r["ocr"] + "\n" + (r["label_product"] or "") for r in group)
-        evidence += "\n" + "\n".join("Admin-supplied original, " + i["status"] + ":\n" + i["text"] for i in supplied)
+        evidence += "\n" + "\n".join(
+            ("Automatically read Telegram PDF, " if i["origin"] == "telegram_auto" else "Admin-supplied original, ") +
+            i["status"] + ":\n" + i["product"] + "\n" + i["text"] for i in supplied)
         tokens = search_tokens(evidence)
         if not all(term in tokens for term in terms):
             continue
         labels = {normalized(r["label_gb"]) for r in group if r["label_gb"]}
+        import_gbs = {normalized(i["gb"]) for i in supplied}
+        if not labels and import_gbs:
+            labels = import_gbs
         # An explicit admin GB label overrides textual mentions. Conflicting labels
         # stay unresolved; they do not silently select either GB.
         matches = (len(labels) == 1 and gb_matches(next(iter(labels)), gb)) if labels else gb_matches(evidence, gb)
@@ -198,11 +233,11 @@ def search(db, query, gb, limit=5):
         results.append({"message_id": first["id"], "topic": first["topic"],
                         "posted_at": max(r["date"] for r in group),
                         "telegram_url": telegram_link(first["chat"], first["topic"], first["id"]),
-                        "gb_basis": "admin_label" if labels else "explicit_source_text",
+                        "gb_basis": ("automatic_pdf_classification" if supplied and all(i["origin"] == "telegram_auto" for i in supplied) and not any(r["label_gb"] for r in group) else "admin_label") if labels else "explicit_source_text",
                         "evidence": evidence[:10000],
                         "links": sorted(remaining_links),
                         "supplied_copies": [{"import_id": i["id"], "sha256": i["sha256"], "extraction_status": i["status"],
-                                             "provenance": "admin_supplied_original_linked_to_source_post"} for i in supplied],
+                                             "provenance": "automatically_read_original_telegram_pdf" if i["origin"] == "telegram_auto" else "admin_supplied_original_linked_to_source_post"} for i in supplied],
                         "media_status": sorted({r["media_status"] for r in group})})
     sources = [{**{k:r[k] for k in ("topic","title","last_sync","completed_at","error")},
                 "paused": source_paused(db,r["chat"],r["topic"]), "mode": source_mode(db,r["chat"],r["topic"])}
@@ -211,6 +246,9 @@ def search(db, query, gb, limit=5):
        coalesce(sum(m.media_status IN ('ocr_unavailable','ocr_failed','ocr_empty','download_unavailable','protected_media_not_downloaded','image_too_large','unsupported_document','pdf_tools_unavailable','pdf_restricted','pdf_failed','pdf_empty','pdf_too_large','pdf_partial')
          AND NOT EXISTS (SELECT 1 FROM media_imports i WHERE i.chat=m.chat AND i.message=m.id AND i.enabled=1 AND i.status IN ('pdf_text','pdf_ocr_text','ocr_text'))),0) AS unreadable_media
        FROM messages m JOIN sources s ON s.chat=m.chat AND s.topic=m.topic WHERE s.enabled=1 AND m.deleted=0""").fetchone())
+    coverage["automatic_pdfs"] = dict(db.execute("""SELECT j.status,count(*) FROM auto_pdf_jobs j
+        JOIN sources s ON s.chat=j.chat AND s.topic=j.topic
+        WHERE s.enabled=1 GROUP BY j.status"""))
     return {"status": "candidates" if results else "not_found_in_catalog",
             "results": results, "sources": sources,
             "matches_total": total_matches, "truncated": total_matches > len(results),
@@ -225,7 +263,7 @@ def source_post(db, chat, message):
           WHERE m.chat=? AND m.id=? AND m.deleted=0 AND s.enabled=1""", (chat, message)).fetchone()
 
 
-def add_import(db, chat, message, gb, product, text, status, digest, filename, mime, admin, upload_message):
+def add_import(db, chat, message, gb, product, text, status, digest, filename, mime, admin, upload_message, *, origin="admin"):
     if not source_post(db, chat, message):
         raise ValueError("The original post must be in an enabled catalogue source")
     if not gb.strip() or len(gb) > 100 or not product.strip() or len(product) > 200:
@@ -237,12 +275,29 @@ def add_import(db, chat, message, gb, product, text, status, digest, filename, m
     prior = db.execute("SELECT gb,product FROM labels WHERE chat=? AND message=?", (chat, message)).fetchone()
     if prior and (not gb_matches(prior["gb"], gb) or normalized(prior["product"]) != normalized(product)):
         raise ValueError("GB/product conflicts with the existing source label; review it before importing")
+    if origin not in ("admin", "telegram_auto"):
+        raise ValueError("Invalid import origin")
     now = int(time.time())
     with db:
+        # Obtain SQLite's write lock before checking identity, including when a
+        # private upload and the background reader finish at the same time.
+        db.execute("UPDATE state SET value=value WHERE key='auto_pdf_lock'")
+        from tegridy_coa_identity import find_duplicate
+        duplicate = find_duplicate(db, chat, gb, digest, text, filename)
+        if duplicate:
+            if origin == "admin" and duplicate["origin"] == "telegram_auto":
+                db.execute("UPDATE media_imports SET origin='admin',uploaded_by=?,upload_message=? WHERE id=?",
+                           (admin, upload_message, duplicate["id"]))
+                db.execute("INSERT OR IGNORE INTO labels VALUES (?,?,?,?,?,?)",
+                           (chat, duplicate["message"], gb.strip(), product.strip(), admin, now))
+            return duplicate["id"]
         db.execute("""INSERT INTO media_imports(chat,message,sha256,filename,mime,gb,product,text,status,uploaded_by,upload_message,received_at)
             VALUES (?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(chat,message,sha256) DO UPDATE SET enabled=1""",
                    (chat, message, digest, filename[:200], mime, gb.strip(), product.strip(), text[:30000], status, admin, upload_message, now))
-        db.execute("INSERT OR IGNORE INTO labels VALUES (?,?,?,?,?,?)", (chat, message, gb.strip(), product.strip(), admin, now))
+        db.execute("UPDATE media_imports SET origin=? WHERE chat=? AND message=? AND sha256=?",
+                   (origin, chat, message, digest))
+        if origin == "admin":
+            db.execute("INSERT OR IGNORE INTO labels VALUES (?,?,?,?,?,?)", (chat, message, gb.strip(), product.strip(), admin, now))
     return db.execute("SELECT id FROM media_imports WHERE chat=? AND message=? AND sha256=?", (chat, message, digest)).fetchone()[0]
 
 
@@ -254,4 +309,5 @@ def label(db, chat, message, gb, product, admin):
     with db:
         db.execute("INSERT INTO labels VALUES (?,?,?,?,?,?) ON CONFLICT(chat,message) DO UPDATE SET gb=excluded.gb,product=excluded.product,admin=excluded.admin,updated_at=excluded.updated_at",
                    (chat, message, gb.strip(), product.strip(), admin, int(time.time())))
+
 
