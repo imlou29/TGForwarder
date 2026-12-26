@@ -183,6 +183,8 @@ async def run_live():
     allowed_controllers = controller_ids()
     jobs = BackupJobs()
     install(client,jobs,allowed_controllers)
+    from tegridy_watermark import ensure_avatar
+    await ensure_avatar(client, me, db)
     from tegridy_coa_service import start as start_coas
     coa_task, coa_server = start_coas(client, jobs, allowed_controllers)
     log.info("Private controller active with %s authorized admins; forwarding=%s",
@@ -250,4 +252,5 @@ async def run_live():
 
 if __name__ == "__main__":
     asyncio.run(run_live())
+
 

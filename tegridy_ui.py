@@ -17,6 +17,7 @@ from tegridy_state import (SRC,DST,FILTERS,connect,mappings,selected,set_selecte
 from tegridy_topics import (discover,topic_report,candidate_destinations,
                            link_existing,create_missing)
 from tegridy_verify import verify_topic
+from tegridy_watermark import INSTRUCTIONS, send_watermarked
 
 log=logging.getLogger("tegridy-ui")
 
@@ -29,6 +30,7 @@ def menu(db):
         [Button.inline("📂 Topics / Select",b"tg:topics"),Button.inline("🔄 Sync Topics",b"tg:scan")],
         [Button.inline("⚡ Auto Forwarding: "+auto.upper(),b"tg:auto")],
         [Button.inline("COA catalogue", b"coa:menu")],
+        [Button.inline("🖼 Watermark", b"tg:watermark")],
         [Button.inline("⚙️ Filters",b"tg:filters"),Button.inline("ℹ️ Help",b"tg:help")]
     ]
 
@@ -130,6 +132,8 @@ def link_choices(db,topic,page=0):
 
 def install(client,jobs,authorized):
     confirmations={}
+    watermark_pending={}
+    watermark_busy=set()
     async def render(event,text,buttons):
         try:
             await event.edit(text[:3900],buttons=buttons)
@@ -148,7 +152,16 @@ def install(client,jobs,authorized):
             return
         if event.sender_id not in authorized:
             return
+        if command=="/cancelwatermark":
+            watermark_pending.pop(event.sender_id,None)
+            await event.respond("Watermark cancelled.")
+            return
+        if command=="/watermark":
+            watermark_pending[event.sender_id]=time.monotonic()+600
+            await event.respond(INSTRUCTIONS)
+            return
         if command in ("/start","/menu","/status","/help"):
+            watermark_pending.pop(event.sender_id,None)
             db=connect()
             try:
                 text=("🤖 Tegridy Backup Controller\nManual backups and optional automatic forwarding." if command in ("/start","/menu")
@@ -157,6 +170,27 @@ def install(client,jobs,authorized):
                 await event.respond(text,buttons=menu(db))
             finally:
                 db.close()
+            return
+        until=watermark_pending.get(event.sender_id,0)
+        if time.monotonic()>=until:
+            watermark_pending.pop(event.sender_id,None)
+            return
+        if command.startswith("/") or not event.message.media:
+            return
+        if event.sender_id in watermark_busy:
+            await event.respond("Please wait for your current watermark to finish.")
+            return
+        watermark_busy.add(event.sender_id)
+        try:
+            await send_watermarked(event,client)
+            watermark_pending.pop(event.sender_id,None)
+        except ValueError as exc:
+            await event.respond(str(exc))
+        except Exception:
+            log.exception("Watermark processing failed")
+            await event.respond("Unable to process this image.  Original unchanged; please try again.")
+        finally:
+            watermark_busy.discard(event.sender_id)
 
     @client.on(events.CallbackQuery())
     async def callbacks(event):
@@ -174,7 +208,14 @@ def install(client,jobs,authorized):
         try:
             if jobs.running() and action in ("f","x","bf","lk","cr","auto_on","scan"):
                 raise ValueError("Stop the active manual backup before editing topic mappings, filters or forwarding mode")
-            if action=="menu":
+            if action=="watermark":
+                watermark_pending[event.sender_id]=time.monotonic()+600
+                await render(event,INSTRUCTIONS,[[Button.inline("Cancel",b"tg:wm_cancel")]])
+            elif action=="wm_cancel":
+                watermark_pending.pop(event.sender_id,None)
+                await render(event,"Watermark cancelled.",menu(db))
+            elif action=="menu":
+                watermark_pending.pop(event.sender_id,None)
                 await render(event,"🤖 Tegridy Backup Controller",menu(db))
             elif action=="status":
                 await render(event,status_text(db,jobs),menu(db))
@@ -333,9 +374,11 @@ def help_text():
             "Start / Resume: requires confirmation; only runs when automatic forwarding is OFF.\n"
             "Auto Forwarding ON/OFF: only new eligible messages; always OFF after initial setup.\n"
             "Status, Jobs: saved copies and job history.\n"
+            "Watermark: stamp a clean photo privately; no messages are sent to topics.\n"
             "Verify: read-only check of recent destination receipts.\n"
             "Touchdowns always backs up photos with written captions; stickers/GIFs excluded.\n"
             "Manual backups use a 15-second pre-send delay and stop for Telegram FloodWait.\n"
             "Do not disable Telegram Restrict Saving Content outside authorized backup windows.\n"
             "Only users explicitly authorized in TG_CONTROLLER_IDS can operate these controls.")
+
 
