@@ -6,8 +6,9 @@ import hashlib
 import io
 import logging
 import re
-from datetime import date
+from datetime import date, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
@@ -21,7 +22,8 @@ MONTHS = ("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", 
 INSTRUCTIONS = (
     "Tegridy GB — Watermark\n\n"
     "Send one clean photo or image file in this private chat. "
-    "Include its original attribution and date in the caption, for example:\n"
+    "The bot uses the Telegram sender and date automatically when available. "
+    "If you are uploading on someone else's behalf, use this caption to specify the original attribution:\n"
     "@GMagic88 2026-12-24\n\n"
     "You will receive a new image file with one solid center seal and four faded corner seals. "
     "Original photos stay untouched. No group posts or deletions. "
@@ -39,6 +41,30 @@ def parse_attribution(caption: str) -> tuple[str, str]:
     except ValueError:
         raise ValueError("Invalid calendar date. Use YYYY-MM-DD.") from None
     return username, f"{day.day:02d} {MONTHS[day.month - 1]} {day.year:04d}"
+
+
+async def get_attribution(msg):
+    caption = (msg.message or "").strip()
+    if re.fullmatch(r"@[A-Za-z0-9_]{1,32}\s+\d{4}-\d{2}-\d{2}", caption):
+        return parse_attribution(caption)
+    if caption.startswith("@") and re.search(r"\d{4}-\d{2}-\d{2}", caption):
+        raise ValueError("Invalid attribution. Use @username YYYY-MM-DD.")
+    original = msg.forward
+    if original:
+        if not getattr(original, "sender_id", None):
+            raise ValueError("The original sender is hidden. Provide @username YYYY-MM-DD in the caption.")
+        author = await original.get_sender()
+        when = original.date
+    else:
+        author = await msg.get_sender()
+        when = msg.date
+    username = getattr(author, "username", None)
+    if not username or not when:
+        raise ValueError("Original username/date unavailable. Provide @username YYYY-MM-DD in the caption.")
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    day = when.astimezone(ZoneInfo("America/Panama")).date()
+    return parse_attribution(f"@{username} {day.isoformat()}")
 
 
 def draw_field(stamp, value: str, x: float, y: float) -> None:
@@ -96,7 +122,7 @@ async def send_watermarked(event, client):
     if not (msg.photo or (msg.document and getattr(msg.document, "mime_type", "") in
                           {"image/jpeg", "image/png", "image/webp"})):
         raise ValueError("Send a JPEG, PNG or WebP photo with the required caption.")
-    username, formatted = parse_attribution(msg.message or "")
+    username, formatted = await get_attribution(msg)
     if getattr(msg, "noforwards", False):
         raise ValueError("Protected content cannot be downloaded.")
     size = getattr(msg.file, "size", 0) or 0
